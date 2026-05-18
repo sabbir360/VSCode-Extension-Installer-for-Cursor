@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+"""
+Install or update VS Code Marketplace extensions in Cursor or Kiro.
+Works on macOS, Linux, and Windows.
+"""
 import argparse
 from datetime import datetime
 import json
@@ -9,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -20,16 +25,52 @@ FAILED_LOG = Path("failed.log")
 WARNING_LOG = Path("warning.log")
 INFO_LOG = Path("info.log")
 
+SUPPORTED_EDITORS = ("cursor", "kiro")
 
-def cursor_extensions_dir() -> Path:
-    system = platform.system()
+# Mapping of editor names to possible CLI binary names per platform.
+# On Windows, editors may ship as .cmd/.exe wrappers with varying names.
+_CLI_NAMES = {
+    "cursor": ["cursor"],
+    "kiro": ["kiro"],
+}
 
-    if system == "Darwin":
-        return Path.home() / ".cursor" / "extensions"
-    if system == "Windows":
-        return Path(os.environ["USERPROFILE"]) / ".cursor" / "extensions"
+IS_WINDOWS = platform.system() == "Windows"
 
-    return Path.home() / ".cursor" / "extensions"
+
+def _home_dir() -> Path:
+    """Return the user home directory in an OS-independent way."""
+    if IS_WINDOWS:
+        return Path(os.environ.get("USERPROFILE", str(Path.home())))
+    return Path.home()
+
+
+def extensions_dir(editor: str) -> Path:
+    """Return the extensions directory for the chosen editor."""
+    editor = editor.lower()
+    if editor == "cursor":
+        return _home_dir() / ".cursor" / "extensions"
+    if editor == "kiro":
+        return _home_dir() / ".kiro" / "extensions"
+    raise ValueError(f"Unsupported editor: {editor}. Use one of: {SUPPORTED_EDITORS}")
+
+
+def find_cli(editor: str) -> str:
+    """Locate the CLI binary for the chosen editor.
+
+    Tries each known binary name for the editor. On Windows, shutil.which()
+    automatically appends PATHEXT suffixes (.cmd, .exe, .bat, etc.).
+    """
+    candidates = _CLI_NAMES.get(editor, [editor])
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return found
+
+    raise RuntimeError(
+        f"{editor.capitalize()} CLI not found. "
+        f"In {editor.capitalize()}, run: "
+        f"Command Palette -> Shell Command: Install '{editor}' command in PATH"
+    )
 
 
 def parse_extension_id(value: str) -> str:
@@ -109,13 +150,22 @@ def marketplace_query(extension_id: str) -> dict:
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json;api-version=7.2-preview.1;excludeUrls=true",
-            "User-Agent": "cursor-vscode-marketplace-sync",
+            "User-Agent": "vscode-marketplace-extension-sync",
         },
         method="POST",
     )
 
-    with urllib.request.urlopen(req, timeout=30) as res:
-        return json.loads(res.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            return json.loads(res.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raise RuntimeError(
+            f"Marketplace API returned HTTP {err.code} for {extension_id}"
+        ) from err
+    except urllib.error.URLError as err:
+        raise RuntimeError(
+            f"Network error querying Marketplace for {extension_id}: {err.reason}"
+        ) from err
 
 
 def latest_marketplace_info(extension_id: str):
@@ -214,38 +264,43 @@ def download_vsix(url: str, extension_id: str) -> Path:
     path = tmp / f"{extension_id}.vsix"
 
     print(f"Downloading {extension_id}...")
-    urllib.request.urlretrieve(url, path)
+    try:
+        urllib.request.urlretrieve(url, path)
+    except (urllib.error.URLError, OSError) as err:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise RuntimeError(f"Download failed for {extension_id}: {err}") from err
 
     return path
 
 
-def install_vsix(vsix_path: Path):
-    cursor_cli = shutil.which("cursor")
+def install_vsix(vsix_path: Path, editor: str):
+    cli = find_cli(editor)
 
-    if not cursor_cli:
-        raise RuntimeError(
-            "Cursor CLI not found. In Cursor, run: "
-            "Command Palette -> Shell Command: Install 'cursor' command in PATH"
-        )
+    # Use shell=True on Windows when the CLI is a .cmd wrapper
+    use_shell = IS_WINDOWS and cli.lower().endswith((".cmd", ".bat"))
 
+    cmd = [cli, "--install-extension", str(vsix_path), "--force"]
     subprocess.run(
-        [cursor_cli, "--install-extension", str(vsix_path), "--force"],
+        cmd,
         check=True,
+        shell=use_shell,
     )
 
 
-def sync_extension(extension_id: str):
+def sync_extension(extension_id: str, editor: str):
     extension_id = parse_extension_id(extension_id)
 
     if "." not in extension_id:
         raise ValueError("Use full extension id, e.g. ms-python.python")
 
-    ext_dir = cursor_extensions_dir()
+    ext_dir = extensions_dir(editor)
     current = installed_version(extension_id, ext_dir)
     latest, vsix_url = latest_marketplace_info(extension_id)
 
+    editor_label = editor.capitalize()
+
     print(f"\nExtension: {extension_id}")
-    print(f"Cursor installed: {current or 'not installed'}")
+    print(f"{editor_label} installed: {current or 'not installed'}")
     print(f"Marketplace latest: {latest}")
 
     if current == latest:
@@ -256,7 +311,7 @@ def sync_extension(extension_id: str):
     vsix = download_vsix(vsix_url, extension_id)
 
     try:
-        install_vsix(vsix)
+        install_vsix(vsix, editor)
         action = "Updated" if current else "Installed"
         print(f"{action} {extension_id} to {latest}")
         log_info(extension_id, f"{action} to {latest}")
@@ -264,17 +319,18 @@ def sync_extension(extension_id: str):
         shutil.rmtree(vsix.parent, ignore_errors=True)
 
 
-def sync_installed_extensions_from_marketplace():
-    ext_dir = cursor_extensions_dir()
+def sync_installed_extensions_from_marketplace(editor: str):
+    ext_dir = extensions_dir(editor)
     installed = list_installed_extensions(ext_dir)
+    editor_label = editor.capitalize()
 
     if not installed:
-        print(f"No installed Cursor extensions found in: {ext_dir}")
-        log_warning("scan", f"No installed Cursor extensions found in: {ext_dir}")
+        print(f"No installed {editor_label} extensions found in: {ext_dir}")
+        log_warning("scan", f"No installed {editor_label} extensions found in: {ext_dir}")
         return
 
     print(
-        f"Checking {len(installed)} installed Cursor extension(s) against "
+        f"Checking {len(installed)} installed {editor_label} extension(s) against "
         "VS Code Marketplace..."
     )
 
@@ -287,7 +343,7 @@ def sync_installed_extensions_from_marketplace():
         current = installed[extension_id]
 
         print(f"\nExtension: {extension_id}")
-        print(f"Cursor installed: {current}")
+        print(f"{editor_label} installed: {current}")
 
         try:
             latest, vsix_url = latest_marketplace_info(extension_id)
@@ -320,7 +376,7 @@ def sync_installed_extensions_from_marketplace():
         try:
             vsix = download_vsix(vsix_url, extension_id)
             try:
-                install_vsix(vsix)
+                install_vsix(vsix, editor)
                 print(f"Updated {extension_id} to {latest}")
                 log_info(extension_id, f"Updated to {latest}")
                 updated += 1
@@ -340,13 +396,21 @@ def sync_installed_extensions_from_marketplace():
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Install or update VS Code Marketplace extensions in Cursor."
+        description=(
+            "Install or update VS Code Marketplace extensions in Cursor or Kiro."
+        )
+    )
+    parser.add_argument(
+        "--editor",
+        choices=SUPPORTED_EDITORS,
+        default="cursor",
+        help="Target editor: cursor or kiro (default: cursor)",
     )
     parser.add_argument(
         "--update-installed",
         action="store_true",
         help=(
-            "Scan installed Cursor extensions and update those found on "
+            "Scan installed extensions and update those found on "
             "VS Code Marketplace"
         ),
     )
@@ -359,17 +423,19 @@ def main():
     args = parser.parse_args()
     init_logs()
 
+    editor = args.editor.lower()
+
     if not args.extensions and not args.update_installed:
         parser.error(
             "provide extension IDs/URLs or use --update-installed"
         )
 
     if args.update_installed:
-        sync_installed_extensions_from_marketplace()
+        sync_installed_extensions_from_marketplace(editor)
 
     for ext in args.extensions:
         try:
-            sync_extension(ext)
+            sync_extension(ext, editor)
         except Exception as e:
             print(f"Failed: {ext}: {e}", file=sys.stderr)
             parsed = parse_extension_id(ext)
