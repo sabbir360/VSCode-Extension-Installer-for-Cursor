@@ -1,117 +1,120 @@
 # VSCode Extension Installer for Cursor & Kiro
 
-Install or update VS Code Marketplace extensions directly in **Cursor** or **Kiro** from extension IDs or Marketplace URLs. Works on **macOS**, **Linux**, and **Windows**.
+Interactive, keyboard-driven installer for VS Code Marketplace extensions in **Cursor** or **Kiro**. Works on **macOS**, **Linux**, and **Windows**.
 
-## What this script does
+## Features
 
-- Checks the latest version of an extension on the VS Code Marketplace
-- Detects the version currently installed in the target editor (Cursor or Kiro)
-- Downloads the `.vsix` package when an update is needed
-- Installs or updates the extension through the editor's CLI
-- Can scan all currently installed extensions and update outdated ones
-
-Script file: `installer.py`
+- **Interactive menu** — navigate with arrow keys, no typing required for selections
+- **Multi-select** — pick specific extensions to update from a list
+- **Batch update** — update all installed extensions in one go
+- **Cross-platform** — works on macOS, Linux, and Windows
+- **Multi-editor** — supports both Cursor and Kiro
+- **CLI fallback** — pass arguments for scripting/CI use (non-interactive)
 
 ## Requirements
 
-- Python 3.8+ (standard library only, no extra packages required)
+- Python 3.8+ (standard library only, no extra packages)
 - Cursor or Kiro installed
 - The editor's CLI (`cursor` or `kiro`) available in your terminal `PATH`
 - Internet access (to query/download from Marketplace)
 
 ## Enable the editor CLI (one-time)
 
-If the CLI is not available in your terminal:
-
 1. Open the editor (Cursor or Kiro)
 2. Open Command Palette (`Cmd+Shift+P` on macOS, `Ctrl+Shift+P` on Windows/Linux)
 3. Run: **Shell Command: Install '&lt;editor&gt;' command in PATH**
 
-Then verify:
+Verify:
 
 ```bash
-# macOS / Linux
-cursor --version
-kiro --version
-
-# Windows (PowerShell or CMD)
 cursor --version
 kiro --version
 ```
 
 ## Usage
 
-Use `--editor` to choose the target. Defaults to `cursor` if omitted.
+### Interactive mode (default)
 
-```
-python3 installer.py [-h] [--editor {cursor,kiro}] [--update-installed] [extensions ...]
-```
-
-> **Windows note:** Use `python` instead of `python3` if that's how Python is available on your system.
-
-### Install or update specific extensions
+Just run the script with no arguments:
 
 ```bash
-# Cursor (default)
-python3 installer.py ms-python.python
+python3 installer.py
+```
 
-# Kiro
+> **Windows:** Use `python` if `python3` is not available.
+
+You'll see a keyboard-driven menu:
+
+```
+──────────────────────────────────────────────────────
+  VSCode Extension Installer
+──────────────────────────────────────────────────────
+
+  ▸ Cursor       — Manage extensions for Cursor
+    Kiro         — Manage extensions for Kiro
+    Exit         — Quit the program
+
+  ↑/↓ Navigate  │  Enter Select  │  q/Esc Quit
+```
+
+After choosing an editor, you get the action menu:
+
+```
+  ▸ Install / Update Extensions      — Enter extension IDs or URLs
+    Update All Installed              — Check all against Marketplace
+    Update Selected (pick from list)  — Choose specific extensions
+    List Installed Extensions         — Show all currently installed
+    ← Back to Editor Selection        — Return to previous menu
+```
+
+#### Keyboard controls
+
+| Key | Action |
+|-----|--------|
+| ↑ / ↓ | Navigate options |
+| Enter | Select / Confirm |
+| Space | Toggle selection (multi-select) |
+| a | Select all / Deselect all (multi-select) |
+| q / Esc | Go back / Quit |
+
+### Non-interactive mode (CLI)
+
+Pass arguments to skip the interactive menu (useful for scripts and CI):
+
+```bash
+# Install specific extensions in Cursor
+python3 installer.py ms-python.python esbenp.prettier-vscode
+
+# Install in Kiro
 python3 installer.py --editor kiro ms-python.python
-```
 
-### Multiple extensions at once
-
-```bash
-python3 installer.py --editor kiro ms-python.python ms-toolsai.jupyter esbenp.prettier-vscode
-```
-
-### Using Marketplace URLs
-
-```bash
-python3 installer.py --editor cursor "https://marketplace.visualstudio.com/items?itemName=ms-python.python"
-```
-
-### Update all installed extensions
-
-Scan all extensions currently installed in the target editor and update those found on the Marketplace:
-
-```bash
-# Update all Cursor extensions
+# Update all installed extensions
 python3 installer.py --update-installed
 
 # Update all Kiro extensions
 python3 installer.py --editor kiro --update-installed
-```
 
-### Combine both modes
-
-```bash
-python3 installer.py --editor kiro --update-installed ms-python.python
+# Marketplace URLs work too
+python3 installer.py "https://marketplace.visualstudio.com/items?itemName=ms-python.python"
 ```
 
 ## How extension input works
 
 - Accepts full extension IDs like `publisher.name`
-- Accepts Marketplace URL containing `itemName=publisher.name`
-- Rejects short names (for example, `python`) because full IDs are required
-
-## Typical output
-
-- Shows installed version in the target editor
-- Shows latest Marketplace version
-- Prints whether it was already up to date, installed, or updated
-- Prints failures per extension without stopping the whole batch
-- In `--update-installed` mode, prints a final summary (updated, skipped, failed)
+- Accepts Marketplace URLs containing `itemName=publisher.name`
+- Rejects short names (e.g., `python`) — full IDs are required
 
 ## Log files
 
 Each run creates timestamped entries in the current working directory:
 
-- `info.log`: successful installs/updates and already up-to-date checks
-- `warning.log`: warnings such as extensions skipped because they are not on Marketplace
-- `failed.log`: failed extensions and error details
+| File | Contents |
+|------|----------|
+| `info.log` | Successful installs/updates and up-to-date checks |
+| `warning.log` | Extensions skipped (not on Marketplace) |
+| `failed.log` | Failed extensions with error details |
 
-Each entry is written in a readable block format:
+Format:
 
 ```text
 [2026-05-06T13:40:12]
@@ -124,23 +127,23 @@ Message:
 
 ## Extensions directory by OS and editor
 
-| OS      | Cursor                              | Kiro                              |
-|---------|-------------------------------------|-----------------------------------|
-| macOS   | `~/.cursor/extensions`              | `~/.kiro/extensions`              |
-| Linux   | `~/.cursor/extensions`              | `~/.kiro/extensions`              |
-| Windows | `%USERPROFILE%\.cursor\extensions`  | `%USERPROFILE%\.kiro\extensions`  |
+| OS | Cursor | Kiro |
+|----|--------|------|
+| macOS | `~/.cursor/extensions` | `~/.kiro/extensions` |
+| Linux | `~/.cursor/extensions` | `~/.kiro/extensions` |
+| Windows | `%USERPROFILE%\.cursor\extensions` | `%USERPROFILE%\.kiro\extensions` |
 
 ## Platform notes
 
-- **macOS/Linux**: The script uses `~/` (home directory) for extension paths.
-- **Windows**: Uses `%USERPROFILE%` environment variable. The CLI may be registered as `cursor.cmd` or `kiro.cmd` — the script handles both `.exe` and `.cmd` variants automatically via `shutil.which()`.
-- **CLI detection**: On all platforms, the script searches `PATH` for the editor binary. On Windows, `PATHEXT` extensions (`.cmd`, `.exe`, `.bat`) are checked automatically.
-- **Shell handling**: On Windows, `.cmd`/`.bat` wrappers are executed with `shell=True` as required by the OS.
+- **macOS/Linux**: Uses `termios`/`tty` for raw keyboard input (no dependencies).
+- **Windows**: Uses `msvcrt` for keyboard input (built-in).
+- **CLI detection**: `shutil.which()` finds the editor binary. On Windows, PATHEXT extensions (`.cmd`, `.exe`, `.bat`) are checked automatically.
+- **Shell handling**: On Windows, `.cmd`/`.bat` wrappers are executed with `shell=True`.
 
 ## Troubleshooting
 
-- **`Cursor CLI not found` / `Kiro CLI not found`**: install the CLI via Command Palette as described above
-- **`Extension not found on VS Code Marketplace`**: verify extension ID spelling
-- **Network/timeouts**: retry and ensure Marketplace access is not blocked
-- **Windows `python3` not found**: use `python` instead, or ensure Python is in your PATH
-- **Permission errors on Linux/macOS**: ensure you have write access to the extensions directory
+- **`Cursor CLI not found` / `Kiro CLI not found`**: Install the CLI via Command Palette
+- **`Extension not found on VS Code Marketplace`**: Verify extension ID spelling
+- **Network/timeouts**: Retry; ensure Marketplace access is not blocked
+- **Windows `python3` not found**: Use `python` instead
+- **Arrow keys not working**: Ensure your terminal supports ANSI escape sequences
