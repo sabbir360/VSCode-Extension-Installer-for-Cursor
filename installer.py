@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Interactive VS Code Marketplace extension installer for Cursor and Kiro.
+Interactive VS Code / Open VSX extension installer for Cursor and Kiro.
 Uses keyboard-driven menus. Works on macOS, Linux, and Windows.
 """
+from __future__ import annotations
+
 import json
 import os
 import platform
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -203,7 +206,9 @@ def multi_select_menu(title, options, descriptions=None):
 def input_prompt(prompt_text):
     """Simple text input with a styled prompt. Returns None if user wants to go back."""
     print(f"\n  {CYAN}▸{RESET} {prompt_text}")
-    print(f"    {DIM}(separate multiple with spaces, or paste Marketplace URLs){RESET}")
+    print(
+        f"    {DIM}(separate multiple with spaces, or paste Marketplace / Open VSX URLs){RESET}"
+    )
     print(f"    {DIM}(leave empty and press Enter to go back){RESET}")
     try:
         value = input(f"    {GREEN}>{RESET} ")
@@ -225,10 +230,33 @@ def confirm_prompt(message):
 MARKETPLACE_API = (
     "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery"
 )
+OPENVSX_API = "https://open-vsx.org/api"
 ASSET_VSIX = "Microsoft.VisualStudio.Services.VSIXPackage"
+ENGINE_PROPERTY = "Microsoft.VisualStudio.Code.Engine"
 FAILED_LOG = Path("failed.log")
 WARNING_LOG = Path("warning.log")
 INFO_LOG = Path("info.log")
+
+_INCOMPATIBLE_PATTERNS = (
+    "incompatible",
+    "not compatible",
+    "does not support",
+    "engine compatibility",
+    "requires vscode",
+    "requires vs code",
+)
+
+
+class IncompatibleExtensionError(RuntimeError):
+    """Raised when an extension release does not support the target editor."""
+
+
+@dataclass(frozen=True)
+class ExtensionRelease:
+    version: str
+    vsix_url: str
+    source: str
+    engine: str | None
 
 SUPPORTED_EDITORS = ("cursor", "kiro")
 
@@ -274,6 +302,9 @@ def parse_extension_id(value: str) -> str:
     m = re.search(r"itemName=([^&]+)", value)
     if m:
         return m.group(1)
+    m = re.search(r"open-vsx\.org/extension/([^/?#]+)/([^/?#]+)", value)
+    if m:
+        return f"{m.group(1)}.{m.group(2)}"
     return value
 
 
@@ -316,6 +347,143 @@ def init_logs():
             fp.write(stamp)
 
 
+def _http_get_json(url: str, headers: dict | None = None) -> dict:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "vscode-extension-installer",
+            **(headers or {}),
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            return json.loads(res.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return {}
+        raise RuntimeError(f"HTTP {err.code} for {url}") from err
+    except urllib.error.URLError as err:
+        raise RuntimeError(f"Network error for {url}: {err.reason}") from err
+
+
+def parse_version(version: str) -> tuple[int, int, int]:
+    parts: list[int] = []
+    for segment in version.strip().split(".")[:3]:
+        segment = segment.split("-")[0].split("+")[0]
+        match = re.match(r"(\d+)", segment)
+        parts.append(int(match.group(1)) if match else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return parts[0], parts[1], parts[2]
+
+
+def satisfies_vscode_engine(editor_version: str, constraint: str | None) -> bool:
+    if not constraint or constraint.strip() in ("", "*"):
+        return True
+
+    editor_v = parse_version(editor_version)
+    for part in constraint.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if part.startswith("^"):
+            minimum = parse_version(part[1:])
+            next_major = (minimum[0] + 1, 0, 0)
+            if editor_v >= minimum and editor_v < next_major:
+                return True
+            continue
+        if part.startswith(">="):
+            if editor_v >= parse_version(part[2:]):
+                return True
+            continue
+        if part.startswith(">"):
+            if editor_v > parse_version(part[1:]):
+                return True
+            continue
+        if part.endswith(".x") or part.endswith(".X"):
+            minimum = parse_version(part[:-2])
+            maximum = (minimum[0], minimum[1] + 1, 0)
+            if editor_v >= minimum and editor_v < maximum:
+                return True
+            continue
+        if editor_v == parse_version(part):
+            return True
+    return False
+
+
+def _editor_product_json_paths(editor: str) -> list[Path]:
+    home = _home_dir()
+    paths: list[Path] = []
+
+    cli = shutil.which(_CLI_NAMES.get(editor, [editor])[0])
+    if cli:
+        cli_path = Path(cli).resolve()
+        if cli_path.parent.name == "bin":
+            candidate = cli_path.parent.parent / "product.json"
+            paths.append(candidate)
+
+    if editor == "cursor":
+        if IS_WINDOWS:
+            local = os.environ.get("LOCALAPPDATA", "")
+            if local:
+                paths.append(
+                    Path(local) / "Programs" / "cursor" / "resources" / "app" / "product.json"
+                )
+        elif platform.system() == "Darwin":
+            paths.append(
+                Path("/Applications/Cursor.app/Contents/Resources/app/product.json")
+            )
+        else:
+            paths.extend(
+                [
+                    Path("/usr/share/cursor/resources/app/product.json"),
+                    home / ".local/share/cursor/resources/app/product.json",
+                ]
+            )
+    elif editor == "kiro":
+        if IS_WINDOWS:
+            local = os.environ.get("LOCALAPPDATA", "")
+            if local:
+                paths.append(
+                    Path(local) / "Programs" / "kiro" / "resources" / "app" / "product.json"
+                )
+        elif platform.system() == "Darwin":
+            paths.append(
+                Path("/Applications/Kiro.app/Contents/Resources/app/product.json")
+            )
+        else:
+            paths.extend(
+                [
+                    Path("/usr/share/kiro/resources/app/product.json"),
+                    home / ".local/share/kiro/resources/app/product.json",
+                ]
+            )
+
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def get_editor_vscode_version(editor: str) -> str | None:
+    for product_json in _editor_product_json_paths(editor):
+        if not product_json.exists():
+            continue
+        try:
+            data = json.loads(product_json.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        version = data.get("vscodeVersion") or data.get("vscodeAppVersion")
+        if version:
+            return str(version)
+    return None
+
+
 def marketplace_query(extension_id: str) -> dict:
     body = {
         "filters": [
@@ -355,15 +523,17 @@ def marketplace_query(extension_id: str) -> dict:
         ) from err
 
 
-def latest_marketplace_info(extension_id: str):
-    data = marketplace_query(extension_id)
+def _marketplace_release(extension_id: str) -> ExtensionRelease | None:
+    try:
+        data = marketplace_query(extension_id)
+    except RuntimeError:
+        return None
+
     extensions = data.get("results", [{}])[0].get("extensions", [])
     if not extensions:
-        raise RuntimeError(
-            f"Extension not found on VS Code Marketplace: {extension_id}"
-        )
-    ext = extensions[0]
-    latest = ext["versions"][0]
+        return None
+
+    latest = extensions[0]["versions"][0]
     version = latest["version"]
     vsix_url = None
     for file in latest.get("files", []):
@@ -371,8 +541,74 @@ def latest_marketplace_info(extension_id: str):
             vsix_url = file.get("source")
             break
     if not vsix_url:
-        raise RuntimeError(f"No VSIX download URL found for: {extension_id}")
-    return version, vsix_url
+        return None
+
+    engine = None
+    for prop in latest.get("properties", []):
+        if prop.get("key") == ENGINE_PROPERTY:
+            engine = prop.get("value")
+            break
+
+    return ExtensionRelease(version, vsix_url, "VS Code Marketplace", engine)
+
+
+def _openvsx_release(extension_id: str) -> ExtensionRelease | None:
+    publisher, name = extension_id.lower().split(".", 1)
+    url = f"{OPENVSX_API}/{publisher}/{name}"
+    try:
+        data = _http_get_json(url)
+    except RuntimeError:
+        return None
+
+    if data.get("error"):
+        return None
+
+    version = data.get("version")
+    download = (data.get("files") or {}).get("download")
+    if not version or not download:
+        return None
+
+    engines = data.get("engines") or {}
+    engine = engines.get("vscode") if isinstance(engines, dict) else None
+    return ExtensionRelease(version, download, "Open VSX", engine)
+
+
+def latest_extension_info(extension_id: str, editor: str) -> ExtensionRelease:
+    marketplace = _marketplace_release(extension_id)
+    openvsx = _openvsx_release(extension_id)
+
+    if not marketplace and not openvsx:
+        raise RuntimeError(
+            f"Extension not found on VS Code Marketplace or Open VSX: {extension_id}"
+        )
+
+    candidates = [release for release in (marketplace, openvsx) if release]
+    editor_vscode = get_editor_vscode_version(editor)
+
+    if editor_vscode:
+        compatible = [
+            release
+            for release in candidates
+            if satisfies_vscode_engine(editor_vscode, release.engine)
+        ]
+        if compatible:
+            return max(compatible, key=lambda release: parse_version(release.version))
+
+        engines = ", ".join(
+            f"{release.source} ({release.engine or 'unspecified'})"
+            for release in candidates
+        )
+        raise IncompatibleExtensionError(
+            f"Latest release requires a newer VS Code engine than "
+            f"{editor.capitalize()} ({editor_vscode}). Requirements: {engines}"
+        )
+
+    return max(candidates, key=lambda release: parse_version(release.version))
+
+
+def _is_incompatible_install_output(output: str) -> bool:
+    lowered = output.lower()
+    return any(pattern in lowered for pattern in _INCOMPATIBLE_PATTERNS)
 
 
 def installed_version(extension_id: str, ext_dir: Path):
@@ -440,7 +676,22 @@ def install_vsix(vsix_path: Path, editor: str):
     cli = find_cli(editor)
     use_shell = IS_WINDOWS and cli.lower().endswith((".cmd", ".bat"))
     cmd = [cli, "--install-extension", str(vsix_path), "--force"]
-    subprocess.run(cmd, check=True, shell=use_shell)
+    result = subprocess.run(
+        cmd,
+        check=False,
+        shell=use_shell,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return
+
+    combined = f"{result.stdout or ''}\n{result.stderr or ''}".strip()
+    if _is_incompatible_install_output(combined):
+        raise IncompatibleExtensionError(
+            combined or "Extension is incompatible with this editor"
+        )
+    raise RuntimeError(combined or f"Install failed with exit code {result.returncode}")
 
 
 # ---------------------------------------------------------------------------
@@ -517,7 +768,10 @@ def action_update_all(editor: str):
 
     init_logs()
 
-    print(f"  Checking {len(installed)} extension(s) against Marketplace...\n")
+    print(
+        f"  Checking {len(installed)} extension(s) against "
+        f"VS Code Marketplace and Open VSX...\n"
+    )
 
     updated = 0
     already_latest = 0
@@ -530,11 +784,16 @@ def action_update_all(editor: str):
         sys.stdout.flush()
 
         try:
-            latest, vsix_url = latest_marketplace_info(eid)
+            release = latest_extension_info(eid, editor)
+        except IncompatibleExtensionError as err:
+            print(f"{YELLOW}incompatible (skipped){RESET}")
+            log_warning(eid, str(err))
+            skipped += 1
+            continue
         except RuntimeError as err:
             if "Extension not found" in str(err):
-                print(f"{DIM}not on Marketplace (skipped){RESET}")
-                log_warning(eid, "Not found on Marketplace")
+                print(f"{DIM}not on Marketplace or Open VSX (skipped){RESET}")
+                log_warning(eid, "Not found on VS Code Marketplace or Open VSX")
                 skipped += 1
             else:
                 print(f"{RED}error: {err}{RESET}")
@@ -547,22 +806,27 @@ def action_update_all(editor: str):
             failed += 1
             continue
 
+        latest = release.version
         if current == latest:
-            print(f"{GREEN}up to date{RESET}")
-            log_info(eid, f"Already up to date at {latest}")
+            print(f"{GREEN}up to date{RESET} {DIM}({release.source}){RESET}")
+            log_info(eid, f"Already up to date at {latest} ({release.source})")
             already_latest += 1
             continue
 
-        print(f"{YELLOW}v{current} → v{latest}{RESET}")
+        print(f"{YELLOW}v{current} → v{latest}{RESET} {DIM}({release.source}){RESET}")
         try:
-            vsix = download_vsix(vsix_url, eid)
+            vsix = download_vsix(release.vsix_url, eid)
             try:
                 install_vsix(vsix, editor)
                 print(f"    {GREEN}✓ Updated to {latest}{RESET}")
-                log_info(eid, f"Updated to {latest}")
+                log_info(eid, f"Updated to {latest} from {release.source}")
                 updated += 1
             finally:
                 shutil.rmtree(vsix.parent, ignore_errors=True)
+        except IncompatibleExtensionError as err:
+            print(f"    {YELLOW}✗ Incompatible (kept v{current}): {err}{RESET}")
+            log_warning(eid, str(err))
+            skipped += 1
         except Exception as err:
             print(f"    {RED}✗ Failed: {err}{RESET}")
             log_failed(eid, str(err))
@@ -651,29 +915,37 @@ def _sync_one(extension_id: str, editor: str, ext_dir: Path):
     sys.stdout.flush()
 
     try:
-        latest, vsix_url = latest_marketplace_info(extension_id)
+        release = latest_extension_info(extension_id, editor)
+    except IncompatibleExtensionError as err:
+        print(f"{YELLOW}incompatible (skipped){RESET}")
+        log_warning(extension_id, str(err))
+        return
     except Exception as err:
         print(f"{RED}error: {err}{RESET}")
         log_failed(extension_id, str(err))
         return
 
+    latest = release.version
     if current == latest:
-        print(f"{GREEN}already at v{latest}{RESET}")
-        log_info(extension_id, f"Already up to date at {latest}")
+        print(f"{GREEN}already at v{latest}{RESET} {DIM}({release.source}){RESET}")
+        log_info(extension_id, f"Already up to date at {latest} ({release.source})")
         return
 
     status = f"v{current} → v{latest}" if current else f"new → v{latest}"
-    print(f"{YELLOW}{status}{RESET}")
+    print(f"{YELLOW}{status}{RESET} {DIM}({release.source}){RESET}")
 
     try:
-        vsix = download_vsix(vsix_url, extension_id)
+        vsix = download_vsix(release.vsix_url, extension_id)
         try:
             install_vsix(vsix, editor)
             action = "Updated" if current else "Installed"
             print(f"    {GREEN}✓ {action} to {latest}{RESET}")
-            log_info(extension_id, f"{action} to {latest}")
+            log_info(extension_id, f"{action} to {latest} from {release.source}")
         finally:
             shutil.rmtree(vsix.parent, ignore_errors=True)
+    except IncompatibleExtensionError as err:
+        print(f"    {YELLOW}✗ Incompatible (not updated): {err}{RESET}")
+        log_warning(extension_id, str(err))
     except Exception as err:
         print(f"    {RED}✗ Failed: {err}{RESET}")
         log_failed(extension_id, str(err))
@@ -738,7 +1010,7 @@ def _editor_menu(editor: str):
             ],
             [
                 "Enter extension IDs or URLs to install/update",
-                "Check all installed extensions against Marketplace",
+                "Check all installed extensions against Marketplace and Open VSX",
                 "Choose specific installed extensions to update",
                 "Show all currently installed extensions",
                 "Return to the previous menu",
@@ -766,7 +1038,10 @@ def _main_cli():
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Install or update VS Code Marketplace extensions in Cursor or Kiro."
+        description=(
+            "Install or update extensions from VS Code Marketplace and Open VSX "
+            "in Cursor or Kiro."
+        )
     )
     parser.add_argument(
         "--editor",
@@ -777,7 +1052,10 @@ def _main_cli():
     parser.add_argument(
         "--update-installed",
         action="store_true",
-        help="Scan installed extensions and update those found on Marketplace",
+        help=(
+            "Scan installed extensions and update those found on "
+            "VS Code Marketplace or Open VSX"
+        ),
     )
     parser.add_argument(
         "extensions",

@@ -1,12 +1,14 @@
 # VSCode Extension Installer for Cursor & Kiro
 
-Interactive, keyboard-driven installer for VS Code Marketplace extensions in **Cursor** or **Kiro**. Works on **macOS**, **Linux**, and **Windows**.
+Interactive, keyboard-driven installer for extensions from the **VS Code Marketplace** and **Open VSX** in **Cursor** or **Kiro**. Works on **macOS**, **Linux**, and **Windows**.
 
 ## Features
 
 - **Interactive menu** — navigate with arrow keys, no typing required for selections
 - **Multi-select** — pick specific extensions to update from a list
 - **Batch update** — update all installed extensions in one go
+- **Dual registries** — looks up extensions on VS Code Marketplace and Open VSX
+- **Compatibility guard** — skips updates when the latest release requires a newer VS Code engine than your editor supports
 - **Cross-platform** — works on macOS, Linux, and Windows
 - **Multi-editor** — supports both Cursor and Kiro
 - **CLI fallback** — pass arguments for scripting/CI use (non-interactive)
@@ -16,7 +18,7 @@ Interactive, keyboard-driven installer for VS Code Marketplace extensions in **C
 - Python 3.8+ (standard library only, no extra packages)
 - Cursor or Kiro installed
 - The editor's CLI (`cursor` or `kiro`) available in your terminal `PATH`
-- Internet access (to query/download from Marketplace)
+- Internet access (to query/download from VS Code Marketplace and Open VSX)
 
 ## Enable the editor CLI (one-time)
 
@@ -61,7 +63,7 @@ After choosing an editor, you get the action menu:
 
 ```
   ▸ Install / Update Extensions      — Enter extension IDs or URLs
-    Update All Installed              — Check all against Marketplace
+    Update All Installed              — Check all against Marketplace and Open VSX
     Update Selected (pick from list)  — Choose specific extensions
     List Installed Extensions         — Show all currently installed
     ← Back to Editor Selection        — Return to previous menu
@@ -94,15 +96,19 @@ python3 installer.py --update-installed
 # Update all Kiro extensions
 python3 installer.py --editor kiro --update-installed
 
-# Marketplace URLs work too
+# Marketplace or Open VSX URLs work too
 python3 installer.py "https://marketplace.visualstudio.com/items?itemName=ms-python.python"
+python3 installer.py "https://open-vsx.org/extension/ms-python/python"
 ```
 
 ## How extension input works
 
 - Accepts full extension IDs like `publisher.name`
-- Accepts Marketplace URLs containing `itemName=publisher.name`
+- Accepts VS Code Marketplace URLs containing `itemName=publisher.name`
+- Accepts Open VSX URLs like `https://open-vsx.org/extension/publisher/name`
 - Rejects short names (e.g., `python`) — full IDs are required
+
+When an extension exists on both registries, the installer picks the newest **compatible** release. If the latest version on either registry requires a newer VS Code engine than your editor provides, the update is skipped (logged to `warning.log`) instead of forcing an incompatible install.
 
 ## Log files
 
@@ -111,7 +117,7 @@ Each run creates timestamped entries in the current working directory:
 | File | Contents |
 |------|----------|
 | `info.log` | Successful installs/updates and up-to-date checks |
-| `warning.log` | Extensions skipped (not on Marketplace) |
+| `warning.log` | Extensions skipped (not found, incompatible, etc.) |
 | `failed.log` | Failed extensions with error details |
 
 Format:
@@ -143,7 +149,8 @@ Message:
 ## Troubleshooting
 
 - **`Cursor CLI not found` / `Kiro CLI not found`**: Install the CLI via Command Palette
-- **`Extension not found on VS Code Marketplace`**: Verify extension ID spelling
+- **`Extension not found on VS Code Marketplace or Open VSX`**: Verify extension ID spelling
+- **Incompatible / skipped update**: The latest release needs a newer VS Code engine; your current version is left installed
 - **Network/timeouts**: Retry; ensure Marketplace access is not blocked
 - **Windows `python3` not found**: Use `python` instead
 - **Arrow keys not working**: Ensure your terminal supports ANSI escape sequences
